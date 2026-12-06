@@ -3,7 +3,9 @@
 from database.database import Base, SessionLocal, engine, get_db, init_db
 from database.models import (
     EmailVerificationToken,
+    HistoricalPrice,
     PasswordResetToken,
+    Stock,
     User,
     UserSession,
 )
@@ -11,8 +13,10 @@ from database.models import (
 __all__ = [
     "Base",
     "EmailVerificationToken",
+    "HistoricalPrice",
     "PasswordResetToken",
     "SessionLocal",
+    "Stock",
     "User",
     "UserSession",
     "engine",

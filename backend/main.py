@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.auth.routes import router as auth_router
 from backend.config import get_settings
+from backend.market.routes import router as market_router
 from database.database import init_db
 
 logging.basicConfig(
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
         return {"status": "ok", "service": "StockSense AI", "phase": "1"}
 
     application.include_router(auth_router)
+    application.include_router(market_router)
     return application
 
 

@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+from datetime import date as DateType
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.database import Base
@@ -131,3 +145,79 @@ class PasswordResetToken(Base):
     )
 
     user: Mapped["User"] = relationship(back_populates="password_reset_tokens")
+
+
+class Stock(Base):
+    """Tracked Indian equity security on NSE or BSE (INR currency)."""
+
+    __tablename__ = "stocks"
+    __table_args__ = (
+        UniqueConstraint("symbol", "exchange", name="uq_stocks_symbol_exchange"),
+        CheckConstraint("exchange IN ('NSE', 'BSE')", name="ck_stocks_exchange_indian"),
+        Index("ix_stocks_symbol_exchange", "symbol", "exchange"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    exchange: Mapped[str] = mapped_column(String(8), nullable=False)
+    yahoo_symbol: Mapped[str] = mapped_column(
+        String(40), unique=True, nullable=False, index=True
+    )
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    historical_prices: Mapped[list["HistoricalPrice"]] = relationship(
+        back_populates="stock",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class HistoricalPrice(Base):
+    """Daily OHLCV historical market record for an Indian equity."""
+
+    __tablename__ = "historical_prices"
+    __table_args__ = (
+        UniqueConstraint("stock_id", "date", name="uq_historical_prices_stock_date"),
+        Index("ix_historical_prices_stock_date", "stock_id", "date"),
+        CheckConstraint(
+            "open > 0 AND high > 0 AND low > 0 AND close > 0",
+            name="ck_historical_prices_positive_ohlc",
+        ),
+        CheckConstraint(
+            "high >= low AND high >= open AND high >= close AND low <= open AND low <= close",
+            name="ck_historical_prices_ohlc_envelope",
+        ),
+        CheckConstraint(
+            "volume >= 0",
+            name="ck_historical_prices_non_negative_volume",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stocks.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    date: Mapped[DateType] = mapped_column(Date, nullable=False, index=True)
+    open: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    high: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    low: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    close: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    adj_close: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    volume: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+    stock: Mapped["Stock"] = relationship(back_populates="historical_prices")
