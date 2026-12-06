@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from backend.data.exceptions import InvalidDateRangeError, SymbolNotFoundError
+from backend.data.exceptions import InvalidDateRangeError, NoHistoricalDataError, SymbolNotFoundError
 from backend.data.repository import (
     get_historical_prices,
     get_or_create_stock,
@@ -19,6 +19,7 @@ from backend.data.repository import (
 )
 from backend.data.symbols import normalize_indian_symbol
 from backend.data.yahoo_service import fetch_historical_data
+from backend.indicators import compute_technical_indicators
 from database.models import HistoricalPrice, Stock
 
 _IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
@@ -207,3 +208,58 @@ def list_stored_stocks(
 ) -> list[tuple[Stock, int, DateType | None, DateType | None]]:
     """List persisted NSE/BSE stocks with record counts and date coverage."""
     return list_stocks(db, exchange=exchange)
+
+
+def retrieve_stored_technical_indicators(
+    db: Session,
+    *,
+    symbol: str,
+    exchange: str | None = None,
+    start_date: DateType | None = None,
+    end_date: DateType | None = None,
+) -> tuple[Stock, pd.DataFrame]:
+    """Compute technical indicators dynamically from stored OHLCV data without fetching Yahoo."""
+    normalized = normalize_indian_symbol(symbol, exchange=exchange)
+    _validate_date_range(start_date, end_date, period=None, allow_equal_bounds=True)
+
+    stock = get_stock(db, normalized.yahoo_symbol)
+    if stock is None:
+        raise SymbolNotFoundError(
+            f"No stored historical data found for '{normalized.yahoo_symbol}'. Fetch historical data first."
+        )
+
+    # Fetch up to end_date (without start_date truncation yet) so earlier stored bars provide
+    # causal warm-up history without any look-ahead from dates after end_date.
+    rows = get_historical_prices(db, stock.id, start_date=None, end_date=end_date)
+    if not rows:
+        raise NoHistoricalDataError(
+            f"No stored historical price data available for '{normalized.yahoo_symbol}' in the requested range."
+        )
+
+    df = pd.DataFrame(
+        [
+            {
+                "date": row.date,
+                "open": float(row.open),
+                "high": float(row.high),
+                "low": float(row.low),
+                "close": float(row.close),
+                "adj_close": float(row.adj_close) if row.adj_close is not None else None,
+                "volume": int(row.volume),
+            }
+            for row in rows
+        ]
+    )
+    indicator_df = compute_technical_indicators(df)
+
+    if start_date is not None:
+        indicator_df = indicator_df[indicator_df["date"].dt.date >= start_date].reset_index(
+            drop=True
+        )
+
+    if indicator_df.empty:
+        raise NoHistoricalDataError(
+            f"No stored historical price data available for '{normalized.yahoo_symbol}' in the requested range."
+        )
+
+    return stock, indicator_df

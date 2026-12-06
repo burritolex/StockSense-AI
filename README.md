@@ -1,10 +1,10 @@
 # StockSense AI
 
-**Phase 1 & Phase 2 — Foundation, Authentication & Indian Market Data Integration**
+**Phase 1, Phase 2 & Phase 3 — Foundation, Authentication, Indian Market Data & Technical Indicators**
 
-StockSense AI is an intelligent stock price forecasting platform being developed across structured engineering phases. Phase 1 establishes the application foundation, modular backend/frontend separation, SQLite/SQLAlchemy persistence with Alembic migrations, and a security-first authentication system. Phase 2 adds Indian equity (NSE/BSE) historical data collection, SQLite market data persistence, and FastAPI `/market/*` endpoints.
+StockSense AI is an intelligent stock price forecasting platform being developed across structured engineering phases. Phase 1 establishes the application foundation, modular backend/frontend separation, SQLite/SQLAlchemy persistence with Alembic migrations, and a security-first authentication system. Phase 2 adds Indian equity (NSE/BSE) historical data collection, SQLite market data persistence, and FastAPI `/market/*` endpoints. Phase 3 adds causal Pandas technical indicators (SMA, EMA, RSI, MACD) computed dynamically from stored historical prices.
 
-> **Scope Note:** Technical indicators (Moving Averages, RSI), sequence generation, LSTM/GRU training, RMSE evaluation, and backtesting are reserved for Phase 3+. Phase 2 supports **Indian equities only** (NSE `.NS` and BSE `.BO`, `INR` currency).
+> **Scope Note:** Sequence generation, LSTM/GRU training, RMSE evaluation, and backtesting are reserved for Phase 4+. Phase 2 & Phase 3 support **Indian equities only** (NSE `.NS` and BSE `.BO`, `INR` currency).
 
 ---
 
@@ -51,11 +51,14 @@ StockSense-AI/
 │   │   ├── symbols.py          # Indian equity normalization (NSE .NS / BSE .BO only)
 │   │   ├── validation.py       # MultiIndex flattening, OHLC envelope, deduping & sorting
 │   │   └── yahoo_service.py    # Daily historical OHLCV fetcher via yfinance
+│   ├── indicators/
+│   │   ├── __init__.py
+│   │   └── technical.py        # Causal SMA, EMA, Wilder RSI & MACD calculations (Phase 3)
 │   └── market/
 │       ├── __init__.py
 │       ├── routes.py           # Protected /market/* endpoints
 │       ├── schemas.py          # Market request & response schemas
-│       └── service.py          # Cache-aware fetch/store and retrieval orchestration
+│       └── service.py          # Cache-aware fetch/store, retrieval & indicator orchestration
 ├── database/
 │   ├── database.py             # SQLite engine (PRAGMA foreign_keys=ON), SessionLocal, Alembic runner
 │   ├── models.py               # User/Session/Token + Stock/HistoricalPrice ORM models
@@ -80,6 +83,8 @@ StockSense-AI/
 │   ├── conftest.py             # Isolated test SQLite DB & mocked SMTP fixtures
 │   ├── test_auth.py            # End-to-end auth, session, CSRF, rate-limit, reset tests
 │   ├── test_database.py        # Migration schema, unique constraints & cascade deletion tests
+│   ├── test_indicators.py      # Phase 3 SMA/EMA/RSI/MACD math, edge-case & look-ahead tests
+│   ├── test_indicators_api.py  # Phase 3 GET /market/stocks/{symbol}/indicators API tests
 │   ├── test_market_data.py     # Offline Phase 2.1 symbol, OHLC validation & yfinance tests
 │   ├── test_market_repository.py # Phase 2.2 SQLite persistence, upsert & migration 0002 tests
 │   └── test_market_api.py      # Phase 2.2 FastAPI /market/* endpoint & integration tests
@@ -284,3 +289,96 @@ All `/market/*` endpoints require an authenticated session cookie; `POST` endpoi
     ```
 - **`GET /market/stocks`**: List persisted Indian equities (optional `?exchange=NSE` or `?exchange=BSE`) with record counts and date bounds.
 - **`GET /market/stocks/{symbol}/prices`**: Retrieve stored daily OHLCV records in ascending date order (optional `?exchange=NSE&start_date=2025-01-01&end_date=2025-01-10`).
+
+---
+
+## Technical Indicators (Phase 3)
+
+The `backend/indicators/` package dynamically computes technical indicators from persisted SQLite closing prices without adding extra database tables/migrations or calling external APIs.
+
+### Supported Indicators & Methodology
+
+All indicators sort input rows chronologically, operate strictly causally (zero look-ahead bias), retain full `float64` precision internally, and return `NaN` (`null` in JSON) during insufficient warm-up periods rather than substituting zeros:
+
+- **SMA 20 (`sma_20`) & SMA 50 (`sma_50`):** Rolling arithmetic mean of daily closing prices; first `19` and `49` rows respectively are `null`.
+- **EMA 12 (`ema_12`) & EMA 26 (`ema_26`):** Causal exponential moving average ($\alpha = \frac{2}{N + 1}$), seeded at index $N - 1$ with the initial $N$-day SMA and updated with `ewm(span=N, adjust=False)`; first `11` and `25` rows respectively are `null`.
+- **RSI 14 (`rsi_14`):** Standard Wilder smoothing ($\alpha = \frac{1}{14}$), seeded at index `14` with the 14-period arithmetic mean gain and loss (first `14` rows are `null`). Handles boundaries cleanly (`100.0` when average loss is zero and gain > 0, `0.0` when average gain is zero and loss > 0, `50.0` when prices are flat), bounded within `[0, 100]`.
+- **MACD (`macd`, `macd_signal`, `macd_histogram`):**
+  - `macd` = `EMA(12) - EMA(26)` (available from bar index `25`).
+  - `macd_signal` = SMA-seeded `EMA(9)` of the `macd` series (available from bar index `33`).
+  - `macd_histogram` = `macd - macd_signal` (available from bar index `33`).
+
+### Technical Indicators API Endpoint
+
+- **`GET /market/stocks/{symbol}/indicators`** (requires authenticated session cookie; never triggers Yahoo Finance fetches; returns `404` if stock or stored prices are missing).
+  - Query parameters:
+    - `exchange` (optional if `.NS`/`.BO` suffix is included, otherwise `NSE` or `BSE`)
+    - `start_date` (optional ISO `YYYY-MM-DD`; warm-up uses earlier stored candles before `start_date`)
+    - `end_date` (optional ISO `YYYY-MM-DD`; requires `start_date`; no bars after `end_date` are read)
+  - Example response (`200 OK`, rounded to 4 decimals at serialization):
+    ```json
+    {
+      "stock": {
+        "id": 1,
+        "symbol": "RELIANCE",
+        "exchange": "NSE",
+        "yahoo_symbol": "RELIANCE.NS",
+        "currency": "INR",
+        "created_at": "2026-12-06T06:50:00Z",
+        "updated_at": "2026-12-06T06:50:00Z"
+      },
+      "total_records": 60,
+      "earliest_date": "2025-01-01",
+      "latest_date": "2025-03-25",
+      "records": [
+        {
+          "date": "2025-01-01",
+          "open": 2394.75,
+          "high": 2403.75,
+          "low": 2391.75,
+          "close": 2397.75,
+          "adj_close": 2397.25,
+          "volume": 1000000,
+          "sma_20": null,
+          "sma_50": null,
+          "ema_12": null,
+          "ema_26": null,
+          "rsi_14": null,
+          "macd": null,
+          "macd_signal": null,
+          "macd_histogram": null
+        },
+        {
+          "date": "2025-03-25",
+          "open": 2663.25,
+          "high": 2672.25,
+          "low": 2660.25,
+          "close": 2666.25,
+          "adj_close": 2665.75,
+          "volume": 1029500,
+          "sma_20": 2623.5,
+          "sma_50": 2556.0,
+          "ema_12": 2641.6152,
+          "ema_26": 2610.3137,
+          "rsi_14": 68.4211,
+          "macd": 31.3015,
+          "macd_signal": 30.8924,
+          "macd_histogram": 0.4091
+        }
+      ]
+    }
+    ```
+
+### Testing Phase 3 Indicators
+
+Run the indicator calculation and endpoint suites offline:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_indicators.py tests\test_indicators_api.py -v
+```
+
+Or run the entire test suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -ra
+```

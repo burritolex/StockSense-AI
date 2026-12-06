@@ -81,3 +81,33 @@ class StoredHistoricalDataResponse(BaseModel):
     earliest_date: DateType | None
     latest_date: DateType | None
     records: list[HistoricalPriceResponse]
+
+
+class TechnicalIndicatorRecordResponse(BaseModel):
+    """Single daily OHLCV candle paired with calculated technical indicators."""
+
+    date: DateType
+    open: float
+    high: float
+    low: float
+    close: float
+    adj_close: float | None
+    volume: int
+    sma_20: float | None
+    sma_50: float | None
+    ema_12: float | None
+    ema_26: float | None
+    rsi_14: float | None
+    macd: float | None
+    macd_signal: float | None
+    macd_histogram: float | None
+
+
+class TechnicalIndicatorsResponse(BaseModel):
+    """Response returning stored OHLCV prices alongside computed technical indicators."""
+
+    stock: StockMetadataResponse
+    total_records: int
+    earliest_date: DateType | None
+    latest_date: DateType | None
+    records: list[TechnicalIndicatorRecordResponse]

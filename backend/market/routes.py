@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date as DateType
 
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -27,11 +28,14 @@ from backend.market.schemas import (
     StockMetadataResponse,
     StockSummaryResponse,
     StoredHistoricalDataResponse,
+    TechnicalIndicatorRecordResponse,
+    TechnicalIndicatorsResponse,
 )
 from backend.market.service import (
     fetch_and_store_historical_data,
     list_stored_stocks,
     retrieve_stored_historical_data,
+    retrieve_stored_technical_indicators,
 )
 from database.database import get_db
 from database.models import User, UserSession
@@ -161,4 +165,67 @@ def get_stored_stock_prices(
         earliest_date=earliest,
         latest_date=latest,
         records=[HistoricalPriceResponse.model_validate(row) for row in records],
+    )
+
+
+def _round_optional_indicator(value: object) -> float | None:
+    """Round computed indicator values to 4 decimals at serialization, preserving None/NaN."""
+    if value is None or pd.isna(value):
+        return None
+    return round(float(value), 4)
+
+
+@router.get(
+    "/stocks/{symbol}/indicators",
+    response_model=TechnicalIndicatorsResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_stock_technical_indicators(
+    symbol: str,
+    exchange: str | None = Query(default=None, max_length=16),
+    start_date: DateType | None = Query(default=None),
+    end_date: DateType | None = Query(default=None),
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TechnicalIndicatorsResponse:
+    """Calculate and return technical indicators from stored OHLCV data for an Indian stock."""
+    try:
+        stock, indicator_df = retrieve_stored_technical_indicators(
+            db,
+            symbol=symbol,
+            exchange=exchange,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except Exception as exc:
+        _raise_market_http_error(exc)
+
+    serialized_records = [
+        TechnicalIndicatorRecordResponse(
+            date=pd.Timestamp(row.date).date(),
+            open=float(row.open),
+            high=float(row.high),
+            low=float(row.low),
+            close=float(row.close),
+            adj_close=None if pd.isna(row.adj_close) else float(row.adj_close),
+            volume=int(row.volume),
+            sma_20=_round_optional_indicator(row.sma_20),
+            sma_50=_round_optional_indicator(row.sma_50),
+            ema_12=_round_optional_indicator(row.ema_12),
+            ema_26=_round_optional_indicator(row.ema_26),
+            rsi_14=_round_optional_indicator(row.rsi_14),
+            macd=_round_optional_indicator(row.macd),
+            macd_signal=_round_optional_indicator(row.macd_signal),
+            macd_histogram=_round_optional_indicator(row.macd_histogram),
+        )
+        for row in indicator_df.itertuples(index=False)
+    ]
+    earliest = serialized_records[0].date if serialized_records else None
+    latest = serialized_records[-1].date if serialized_records else None
+    return TechnicalIndicatorsResponse(
+        stock=StockMetadataResponse.model_validate(stock),
+        total_records=len(serialized_records),
+        earliest_date=earliest,
+        latest_date=latest,
+        records=serialized_records,
     )
