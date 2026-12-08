@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import streamlit as st
@@ -205,3 +206,18 @@ def delete_account() -> ApiResult:
     if result.ok:
         clear_auth_state()
     return result
+
+
+def get_prediction_availability(symbol: str, exchange: str | None = None) -> ApiResult:
+    """Check whether a trained LSTM model and fresh DB data exist for an NSE/BSE stock."""
+    safe_symbol = quote(symbol.strip(), safe="")
+    params = {"exchange": exchange} if exchange else None
+    return _request("GET", f"/predictions/availability/{safe_symbol}", params=params)
+
+
+def request_stock_prediction(symbol: str, exchange: str | None = None) -> ApiResult:
+    """Request a next-trading-session LSTM closing price prediction via POST /predictions."""
+    payload: dict[str, Any] = {"symbol": symbol.strip()}
+    if exchange:
+        payload["exchange"] = exchange
+    return _request("POST", "/predictions", json=payload, include_csrf=True)

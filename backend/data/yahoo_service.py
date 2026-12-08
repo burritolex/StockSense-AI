@@ -13,6 +13,8 @@ from typing import Any
 
 import pandas as pd
 import yfinance as yf
+from curl_cffi.requests.exceptions import HTTPError as CurlHTTPError
+from requests.exceptions import HTTPError as RequestsHTTPError
 from yfinance.exceptions import (
     YFDataException,
     YFInvalidPeriodError,
@@ -38,6 +40,11 @@ logger = logging.getLogger(__name__)
 _SUPPORTED_INTERVALS = {"1d"}
 _DEFAULT_PERIOD = "1y"
 _HTTP_STATUS_RE = re.compile(r"status_code\s*=\s*(\d{3})")
+_HTTP_ERROR_MESSAGE_STATUS_RE = re.compile(
+    r"\b(?:HTTP\s+Error\s+(\d{3})|(\d{3})\s+Client\s+Error)\b",
+    re.IGNORECASE,
+)
+_HTTP_ERROR_TYPES: tuple[type[Exception], ...] = (CurlHTTPError, RequestsHTTPError)
 _UNAVAILABLE_SYMBOL_PHRASES = (
     "delisted",
     "not found",
@@ -67,6 +74,24 @@ def _yfinance_raise_exceptions() -> Iterator[None]:
             _active_yf_calls -= 1
             if _active_yf_calls == 0:
                 yf.config.debug.hide_exceptions = _saved_hide_exceptions
+
+
+def _extract_http_error_status(exc: Exception) -> int | None:
+    """Return HTTP status code from a concrete HTTPError instance, or None."""
+    if not isinstance(exc, _HTTP_ERROR_TYPES):
+        return None
+
+    response = getattr(exc, "response", None)
+    raw_status = getattr(response, "status_code", None)
+    if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+        return raw_status
+
+    match = _HTTP_ERROR_MESSAGE_STATUS_RE.search(str(exc))
+    if match:
+        code_str = match.group(1) or match.group(2)
+        if code_str:
+            return int(code_str)
+    return None
 
 
 def _classify_ticker_missing_error(
@@ -218,6 +243,22 @@ def fetch_historical_data(
         ) from exc
     except YFTickerMissingError as exc:
         raise _classify_ticker_missing_error(exc, normalized) from exc
+    except _HTTP_ERROR_TYPES as exc:
+        http_status = _extract_http_error_status(exc)
+        if http_status == 404:
+            raise SymbolNotFoundError(
+                f"Symbol '{normalized.yahoo_symbol}' was not found on Yahoo Finance (HTTP 404)."
+            ) from exc
+        logger.error(
+            "Yahoo Finance HTTP failure for %s (status=%s): %s",
+            normalized.yahoo_symbol,
+            http_status,
+            type(exc).__name__,
+        )
+        status_note = f"HTTP {http_status}" if http_status is not None else type(exc).__name__
+        raise UpstreamDataError(
+            f"Failed to fetch market data from Yahoo Finance for '{normalized.yahoo_symbol}' ({status_note})."
+        ) from exc
     except (
         YFRateLimitError,
         YFDataException,

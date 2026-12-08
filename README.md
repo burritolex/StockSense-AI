@@ -1,10 +1,10 @@
 # StockSense AI
 
-**Phase 1, Phase 2 & Phase 3 — Foundation, Authentication, Indian Market Data & Technical Indicators**
+**Phase 1, Phase 2, Phase 3 & Phase 4 (4.1–4.3) — Foundation, Data, Indicators, LSTM & Predictions**
 
-StockSense AI is an intelligent stock price forecasting platform being developed across structured engineering phases. Phase 1 establishes the application foundation, modular backend/frontend separation, SQLite/SQLAlchemy persistence with Alembic migrations, and a security-first authentication system. Phase 2 adds Indian equity (NSE/BSE) historical data collection, SQLite market data persistence, and FastAPI `/market/*` endpoints. Phase 3 adds causal Pandas technical indicators (SMA, EMA, RSI, MACD) computed dynamically from stored historical prices.
+StockSense AI is an intelligent stock price forecasting platform being developed across structured engineering phases. Phase 1 establishes the application foundation, modular backend/frontend separation, SQLite/SQLAlchemy persistence with Alembic migrations, and a security-first authentication system. Phase 2 adds Indian equity (NSE/BSE) historical data collection, SQLite market data persistence, and FastAPI `/market/*` endpoints. Phase 3 adds causal Pandas technical indicators (SMA, EMA, RSI, MACD) computed dynamically from stored historical prices. Phase 4.1 adds a leakage-safe ML data-preparation pipeline (`backend/ml/`), Phase 4.2 adds per-stock TensorFlow/Keras LSTM training and evaluation, and Phase 4.3 adds FastAPI prediction endpoints (`/predictions/*`) plus interactive Streamlit dashboard forecasting.
 
-> **Scope Note:** Sequence generation, LSTM/GRU training, RMSE evaluation, and backtesting are reserved for Phase 4+. Phase 2 & Phase 3 support **Indian equities only** (NSE `.NS` and BSE `.BO`, `INR` currency).
+> **Scope Note:** StockSense AI supports **Indian equities only** (NSE `.NS` and BSE `.BO`, `INR` currency). Machine learning predictions are experimental estimates derived from historical data and never guarantee future prices or profitable trading.
 
 ---
 
@@ -54,6 +54,22 @@ StockSense-AI/
 │   ├── indicators/
 │   │   ├── __init__.py
 │   │   └── technical.py        # Causal SMA, EMA, Wilder RSI & MACD calculations (Phase 3)
+│   ├── ml/
+│   │   ├── __init__.py
+│   │   ├── artifacts.py        # Isolated per-stock Keras model & metadata persistence
+│   │   ├── config.py           # StockIdentity, 90/60-day lookbacks, splits & LSTM/training configs
+│   │   ├── dataset.py          # Leakage-safe DB/DataFrame preparation & 70/15/15 splits
+│   │   ├── evaluation.py       # Untouched test-set INR metrics & persistence baseline backtest
+│   │   ├── exceptions.py       # ML validation, training, artifact & evaluation exceptions
+│   │   ├── model.py            # Reproducible TensorFlow/Keras LSTM regressor builder
+│   │   ├── predictor.py        # Prediction workflow, availability checks & freshness guard (Phase 4.3)
+│   │   ├── preprocessing.py    # OHLCV/indicator checks & stock-bound MinMax scalers
+│   │   ├── sequences.py        # Chronological sliding-window sequence generation
+│   │   └── trainer.py          # Validation-controlled LSTM training orchestration
+│   ├── predictions/
+│   │   ├── __init__.py
+│   │   ├── routes.py           # Authenticated /predictions endpoints (Phase 4.3)
+│   │   └── schemas.py          # Pydantic request/response schemas for INR forecasts
 │   └── market/
 │       ├── __init__.py
 │       ├── routes.py           # Protected /market/* endpoints
@@ -75,7 +91,7 @@ StockSense-AI/
 │       ├── verify_email.py
 │       ├── forgot_password.py
 │       ├── reset_password.py
-│       ├── dashboard.py        # Phase 1 placeholder (no simulated market stats)
+│       ├── dashboard.py        # Authenticated NSE/BSE LSTM forecasting dashboard (Phase 4.3)
 │       └── profile.py          # Minimal identity view, password change, account deletion
 ├── ml/
 │   └── README.md               # Future Phase 2+ ML architecture roadmap
@@ -87,7 +103,10 @@ StockSense-AI/
 │   ├── test_indicators_api.py  # Phase 3 GET /market/stocks/{symbol}/indicators API tests
 │   ├── test_market_data.py     # Offline Phase 2.1 symbol, OHLC validation & yfinance tests
 │   ├── test_market_repository.py # Phase 2.2 SQLite persistence, upsert & migration 0002 tests
-│   └── test_market_api.py      # Phase 2.2 FastAPI /market/* endpoint & integration tests
+│   ├── test_market_api.py      # Phase 2.2 FastAPI /market/* endpoint & integration tests
+│   ├── test_ml_data_preparation.py # Phase 4.1 leakage-safe scaling, splits & isolation tests
+│   ├── test_ml_lstm_training.py # Phase 4.2 LSTM training, artifacts, isolation & backtest tests
+│   └── test_predictions_api.py # Phase 4.3 prediction workflow, freshness & /predictions API tests
 ├── .env.example
 ├── .gitignore
 ├── alembic.ini
@@ -381,4 +400,119 @@ Or run the entire test suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -ra
+```
+
+---
+
+## ML Data Preparation & Dataset Engineering (Phase 4.1)
+
+The `backend/ml/` package transforms persisted SQLite historical market data into chronological, leakage-safe datasets ready for individual per-stock LSTM models. **Phase 4.1 implements data preparation only** — actual LSTM model training (Phase 4.2) and prediction APIs (Phase 4.3) are not yet implemented.
+
+### Core Strategy & Dynamic Indian Market Scope
+- **Dynamic NSE/BSE Universe:** `StockIdentity.from_symbol()` resolves any valid Indian equity dynamically using exchange-specific rules (`NSE` `.NS` vs `BSE` `.BO`) with no hardcoded stock whitelist. Full-market data availability remains subject to what the underlying historical data provider supports for a given security.
+- **Individual LSTM Model Identity:** Each stock listing is uniquely identified by `(exchange, canonical_symbol)` (`model_key`, e.g., `NSE__RELIANCE`, `NSE__TCS`, `BSE__RELIANCE`) so NSE and BSE datasets and scalers never collide or mix.
+
+### Features, Lookback Windows & Target
+- **13 Input Features (`FEATURE_COLUMNS`):**
+  - **Market OHLCV (5):** `open`, `high`, `low`, `close`, `volume`
+  - **Phase 3 Technical Indicators (8):** `sma_20`, `sma_50`, `ema_12`, `ema_26`, `rsi_14`, `macd`, `macd_signal`, `macd_histogram`
+- **Target Variable:** Next chronological trading day's `close` price.
+- **Sequence Lengths:**
+  - **Default:** `90` trading days (`DEFAULT_SEQUENCE_LENGTH = 90`, producing shape `(samples, 90, 13)`).
+  - **Supported Alternative:** `60` trading days (`ALTERNATIVE_SEQUENCE_LENGTH = 60`, configurable via `MLDatasetConfig(sequence_length=...)` for comparative benchmarking).
+
+### Leakage-Safe Normalization & Chronological Splitting
+- **Strict Chronological Split (`70% / 15% / 15%` defaults):** Training targets precede validation targets, and validation targets precede test targets with zero shuffling and zero target overlap. Validation and test sequences retain preceding historical context across partition boundaries.
+- **Separate Training-Only Scalers (`StockMinMaxScaler`):** Maintains independent `feature_scaler` and `target_scaler` instances bound to one `StockIdentity`.
+  - `feature_scaler` fits **only** feature rows inside `X_train` (`0 .. train_samples + sequence_length - 2`).
+  - `target_scaler` fits **only** `y_train` target values (`sequence_length .. train_samples + sequence_length - 1`).
+  - Fitted scalers are locked against refitting, never see validation or test target observations, enforce stock identity checks, and support `inverse_transform()` back to original `INR` price scale.
+- **Data Eligibility & Warm-Up Rules:** OHLCV rows with invalid dates, duplicate dates, booleans, `NaN`/`Inf`, negative volume, or invalid OHLC envelopes raise `MLDataValidationError` without silent repair or interpolation. Leading Phase 3 warm-up rows (49 bars for `sma_50`) are explicitly trimmed, and stocks without enough valid observations for complete 3-way splits raise `InsufficientHistoricalDataError`.
+
+### Testing Phase 4.1 ML Data Preparation
+
+Run the offline Phase 4.1 ML dataset test suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_ml_data_preparation.py -v
+```
+
+---
+
+## LSTM Architecture, Training & Evaluation (Phase 4.2)
+
+Phase 4.2 builds per-stock TensorFlow/Keras LSTM forecasting models strictly on top of Phase 4.1's `PreparedStockDataset`, without sharing weights or scalers across stocks and without exposing prediction APIs yet.
+
+- **LSTM Architecture (`backend/ml/model.py`):** Accepts dynamic `(sequence_length, 13)` inputs (supporting both 90-day default and 60-day configurations), stacks configurable `LSTM(64, return_sequences=True)` -> `Dropout(0.2)` -> optional `LSTM(32)` -> `Dropout(0.2)` -> `Dense(1, activation="linear")`, and compiles with Adam + Mean Squared Error loss.
+- **Per-Stock Model Isolation (`backend/ml/artifacts.py`):** Every Indian stock model is isolated under `artifacts/models/{exchange}/{canonical_symbol}/` (`model.keras` + atomic `metadata.json`), keyed by `StockIdentity.model_key` (e.g., `NSE__RELIANCE`, `BSE__RELIANCE`, `NSE__TCS`) and gitignored via `artifacts/`. Loaded artifacts verify identity consistency across model metadata and persisted scalers.
+- **Training Workflow, Validation & Early Stopping (`backend/ml/trainer.py`):** `train_stock_lstm_model()` sets Python/NumPy/TensorFlow random seeds, trains strictly on `dataset.train` without refitting scalers or reading `dataset.test`, monitors `validation_data` loss with `EarlyStopping(restore_best_weights=True)` and `ModelCheckpoint`, and persists the best validation model alongside training history and metadata.
+- **Native Windows CPU Note:** TensorFlow (`2.22.0`) runs natively on Windows CPU (official native Windows GPU support ended after TensorFlow 2.10).
+- **Evaluation & Backtesting (`backend/ml/evaluation.py`):** `evaluate_stock_lstm_model()` evaluates only the untouched `dataset.test` split, inverse-transforms scaled predictions and targets back to `INR`, computes `RMSE`, `MAE`, and zero-safe `MAPE`, and compares performance chronologically against a causal persistence baseline (predicting tomorrow's close as the latest close in each test window). Neither evaluation nor backtesting guarantees future price accuracy or profitable trading.
+
+### Testing Phase 4.2 LSTM Training & Evaluation
+
+Run the offline Phase 4.2 LSTM training, artifact, and backtest suite:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_ml_lstm_training.py -v
+```
+
+---
+
+## Prediction API & Dashboard Integration (Phase 4.3)
+
+Phase 4.3 exposes authenticated next-trading-session prediction endpoints (`backend/predictions/`, `backend/ml/predictor.py`) backed strictly by stored SQLite historical records and per-stock trained LSTM artifacts. Prediction requests **never** refit scalers, **never** trigger automatic training/retraining, and **never** make external Yahoo Finance requests.
+
+### Prediction Workflow
+1. Resolve `(exchange, canonical_symbol)` dynamically via `StockIdentity`.
+2. Verify stock presence in SQLite and load the matching isolated artifact from `artifacts/models/{exchange}/{canonical_symbol}/` (`SHA-256` checksum and scaler identities verified).
+3. Enforce data freshness and compute the 13 ordered Phase 3 features (`open`, `high`, `low`, `close`, `volume`, `sma_20`, `sma_50`, `ema_12`, `ema_26`, `rsi_14`, `macd`, `macd_signal`, `macd_histogram`).
+4. Scale the final `sequence_length` (90-day default or 60-day) window using the saved feature scaler, run `model.predict()`, and inverse-transform the scalar output back into `INR` via the saved target scaler.
+
+### Model Availability & Data Freshness Policy
+- **Availability Statuses (`GET /predictions/availability/{symbol}`):** Distinguishes cleanly among `"stock_not_found"`, `"model_not_trained"`, `"artifact_corrupted"`, `"insufficient_history"`, `"data_stale"`, and `"ready"`. Unavailable models are never presented as forecasts.
+- **Freshness Threshold (`PREDICTION_MAX_DATA_AGE_DAYS`, default `5` calendar days):** Measures calendar days elapsed between the latest stored trading bar and current IST date. A 5-day tolerance accommodates weekends (2 days) and extended NSE/BSE exchange holiday weekends (3–4 days) while rejecting genuinely stale data with `409 Conflict`.
+- **Next-Session Disclaimer:** Because Indian equity markets close on weekends and exchange holidays, forecasts target the next chronological NSE/BSE trading session rather than assuming calendar tomorrow is a trading day. Outputs are experimental estimates and never guarantee future prices or profitable trading.
+
+### Prediction Endpoints (Authenticated)
+- **`GET /predictions/availability/{symbol}`** (requires session cookie; optional `?exchange=NSE` or `?exchange=BSE`): returns `PredictionAvailabilityResponse`.
+- **`POST /predictions`** (requires session cookie + `X-CSRF-Token`): returns `PredictionResponse` (`400` invalid symbol/exchange, `404` missing stock or untrained model, `409` stale market data, `422` insufficient/invalid data, `500` corrupt artifact/inference failure without leaking internal paths).
+  - Example request:
+    ```json
+    {
+      "symbol": "RELIANCE",
+      "exchange": "NSE"
+    }
+    ```
+  - Example response (`200 OK`):
+    ```json
+    {
+      "exchange": "NSE",
+      "symbol": "RELIANCE",
+      "yahoo_symbol": "RELIANCE.NS",
+      "currency": "INR",
+      "predicted_close_inr": 2654.125,
+      "last_available_close_inr": 2642.5,
+      "last_available_date": "2026-12-04",
+      "predicted_change_inr": 11.625,
+      "predicted_change_percent": 0.4399,
+      "model_version": "v1",
+      "model_trained_at_utc": "2026-12-06T08:00:00+00:00",
+      "lookback_window": 90,
+      "generated_at_utc": "2026-12-06T08:25:00+00:00",
+      "data_freshness_status": "fresh",
+      "data_age_days": 2,
+      "max_data_age_days": 5,
+      "target_session_note": "Forecast targets the next chronological NSE/BSE trading session closing price after the last available historical bar (weekends and exchange holidays are not trading days).",
+      "disclaimer": "Experimental Machine Learning Forecast: Predictions are generated from historical OHLCV and technical indicators for educational/research use only, may be inaccurate, and must not be treated as financial advice or a guarantee of future returns."
+    }
+    ```
+
+### Streamlit Dashboard Usage
+When logged into the Streamlit dashboard (`frontend/pages/dashboard.py`), select **NSE** or **BSE**, enter a canonical stock ticker (e.g., `RELIANCE`, `TCS`, `500325`), and choose **Check Model & Data Availability** or **Generate Next-Close Prediction**. Real-time availability metrics, next-close estimates in `INR`, model metadata, freshness age, and the experimental disclaimer render only from live backend responses (no simulated numbers).
+
+### Testing Phase 4.3 Predictions API
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_predictions_api.py -v
 ```

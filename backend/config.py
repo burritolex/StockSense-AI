@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     EMAIL_RATE_LIMIT_MAX_ATTEMPTS: int = Field(default=3, ge=1)
     EMAIL_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=900, ge=1)
 
+    # Machine learning artifact and prediction freshness settings (Phase 4.3)
+    MODEL_ARTIFACT_ROOT: str = "artifacts/models"
+    PREDICTION_MAX_DATA_AGE_DAYS: int = Field(default=5, ge=0)
+
     @model_validator(mode="after")
     def _validate_security_settings(self) -> "Settings":
         if self.SMTP_USE_SSL:

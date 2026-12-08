@@ -16,10 +16,11 @@ pytest>=8.3.3,<9.0.0
 pandas>=3.1.0,<3.2.0
 yfinance>=1.8.0,<1.9.0
 
+# Phase 4.2: LSTM Architecture, Training & Evaluation (CPU Windows)
+numpy>=2.0.0,<3.0.0
+tensorflow>=2.22.0,<2.23.0
+
 # ---------------------------------------------------------------------------
-# Future Phases (Phase 2.2+ Technical Indicators & ML Pipeline):
-# numpy
-# tensorflow
-# scikit-learn
+# Future Phases (Phase 4.3+ / Optional Visualization):
 # matplotlib
 # ---------------------------------------------------------------------------

@@ -51,6 +51,7 @@ htmlcov/
 .nox/
 
 # Model artifacts & future ML data (Phase 2+)
+artifacts/
 *.h5
 *.keras
 *.pkl
@@ -71,3 +72,6 @@ data/processed/
 *~
 .DS_Store
 Thumbs.db
+
+# Graphify generated knowledge graph & cache
+graphify-out/

@@ -11,6 +11,8 @@ import numpy as np
 import pandas as pd
 import pytest
 import yfinance as yf
+from curl_cffi.requests.exceptions import HTTPError as CurlHTTPError
+from requests.exceptions import HTTPError as RequestsHTTPError
 from yfinance.exceptions import (
     YFDataException,
     YFInvalidPeriodError,
@@ -405,6 +407,27 @@ def test_fetch_historical_data_valid_ticker_empty_period_raises_no_historical_da
             YFPricesMissingError("RELIANCE.NS", " (period=1y)(Yahoo status_code = 503)"),
         ),
         ("TCS", "BSE", RuntimeError("Unexpected upstream error")),
+        (
+            "RELIANCE",
+            "NSE",
+            CurlHTTPError("HTTP Error 403: Forbidden", response=type("R", (), {"status_code": 403})()),
+        ),
+        (
+            "RELIANCE",
+            "NSE",
+            CurlHTTPError("HTTP Error 429: Too Many Requests", response=type("R", (), {"status_code": 429})()),
+        ),
+        (
+            "RELIANCE",
+            "NSE",
+            CurlHTTPError("HTTP Error 500: Internal Server Error", response=type("R", (), {"status_code": 500})()),
+        ),
+        (
+            "RELIANCE",
+            "NSE",
+            CurlHTTPError("HTTP Error 503: Service Unavailable", response=type("R", (), {"status_code": 503})()),
+        ),
+        ("RELIANCE", "NSE", OSError("HTTP Error 404: local socket error")),
     ],
 )
 def test_fetch_historical_data_upstream_failures_raise_upstream_error(
@@ -508,3 +531,27 @@ def test_fetch_historical_data_date_and_interval_validation() -> None:
 
     with pytest.raises(InvalidIntervalError):
         fetch_historical_data("RELIANCE.NS", interval="1h")
+
+
+@pytest.mark.parametrize(
+    "http_404_exc",
+    [
+        CurlHTTPError("HTTP Error 404: ", response=type("R", (), {"status_code": 404})()),
+        CurlHTTPError("HTTP Error 404: "),
+        RequestsHTTPError("404 Client Error: Not Found", response=type("R", (), {"status_code": 404})()),
+    ],
+)
+def test_fetch_historical_data_http_404_raises_symbol_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+    http_404_exc: Exception,
+) -> None:
+    class _NotFoundTicker:
+        def __init__(self, _symbol: str) -> None:
+            pass
+
+        def history(self, **_kwargs: Any) -> pd.DataFrame:
+            raise http_404_exc
+
+    monkeypatch.setattr("backend.data.yahoo_service.yf.Ticker", _NotFoundTicker)
+    with pytest.raises(SymbolNotFoundError):
+        fetch_historical_data("NONEXISTENT9999", exchange="NSE")
